@@ -1,58 +1,318 @@
+import 'dart:async';
+
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:cached_network_image/cached_network_image.dart';
-import '../services/imagenes_cache.dart';
+import 'package:guaurdados_oficial/widgets/presionable.dart';
+import 'package:guaurdados_oficial/widgets/esqueleto.dart';
+import 'package:guaurdados_oficial/theme/formas.dart';
 import 'package:guaurdados_oficial/models/perro.dart';
+import 'package:guaurdados_oficial/services/foro_repository.dart';
 import 'package:guaurdados_oficial/services/perros_repository.dart';
+import 'package:guaurdados_oficial/theme/colores_app.dart';
+import 'package:guaurdados_oficial/widgets/aviso.dart';
+import 'package:guaurdados_oficial/widgets/campo.dart';
+import 'package:guaurdados_oficial/widgets/foto_perro.dart';
+import 'package:guaurdados_oficial/widgets/iconos.dart';
 
 class NuevaPublicacion extends StatefulWidget {
-  const NuevaPublicacion({super.key, this.IDPerro});
-  final String? IDPerro;
+  const NuevaPublicacion({super.key, this.idPerro, this.perritoNuevo = false});
+
+  final String? idPerro;
+  final bool perritoNuevo;
+
   @override
   State<NuevaPublicacion> createState() => _NuevaPublicacionState();
 }
 
 class _NuevaPublicacionState extends State<NuevaPublicacion> {
+  final _descripcion = TextEditingController();
+  final _ubicacion = TextEditingController();
+  final _formulario = GlobalKey<FormState>();
+  final _foroRepository = ForoRepository();
   String? _perroSeleccionado;
+  bool _publicando = false;
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: const Color(0xfff9f0eb),
-    body: SafeArea(child: Padding(padding: const EdgeInsets.all(10), child: Column(children: [
-      Row(children: [IconButton.filledTonal(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.arrow_back)), const SizedBox(width: 8), const Text('Nueva publicación', style: TextStyle(fontSize: 20))]),
-      const Divider(),
-      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        Expanded(child: _SelectorPerro(idInicial: widget.IDPerro, seleccionado: _perroSeleccionado, alSeleccionar: (id) => setState(() => _perroSeleccionado = id))),
-        const Card(child: Padding(padding: EdgeInsets.all(10), child: Icon(Icons.add_a_photo))),
-      ]),
-      const SizedBox(height: 5),
-      const Expanded(child: Card(color: Colors.white, child: TextField(expands: true, maxLines: null, keyboardType: TextInputType.multiline, decoration: InputDecoration(border: InputBorder.none, contentPadding: EdgeInsets.all(15), hintText: 'Escribe aquí')))),
-    ]))),
-  );
+  void dispose() {
+    _descripcion.dispose();
+    _ubicacion.dispose();
+    super.dispose();
+  }
+
+  Future<void> _avisarPerritoNuevo() async {
+    final usuario = FirebaseAuth.instance.currentUser;
+    if (!_formulario.currentState!.validate()) return;
+    if (usuario == null) return _avisar('Inicia sesión para publicar.');
+    FocusScope.of(context).unfocus();
+    setState(() => _publicando = true);
+    try {
+      await _foroRepository
+          .avisarPerritoNuevo(usuario: usuario, descripcion: _descripcion.text, ubicacion: _ubicacion.text)
+          .timeout(const Duration(seconds: 15));
+      if (mounted) Navigator.of(context).pop(true);
+    } on TimeoutException {
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (_) {
+      _avisar('No se pudo publicar el aviso. Revisa tu conexión e inténtalo de nuevo.');
+    } finally {
+      if (mounted) setState(() => _publicando = false);
+    }
+  }
+
+  Future<void> _publicar() async {
+    if (_publicando) return;
+    if (widget.perritoNuevo) return _avisarPerritoNuevo();
+
+    final idPerro = widget.idPerro ?? _perroSeleccionado;
+    final usuario = FirebaseAuth.instance.currentUser;
+    final descripcion = _descripcion.text.trim();
+
+    if (!_formulario.currentState!.validate() || idPerro == null) return;
+    if (usuario == null) {
+      _avisar('Inicia sesión para publicar.');
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    setState(() => _publicando = true);
+    try {
+      final perro = await PerrosRepository().observarPerro(idPerro).first;
+      if (perro == null) {
+        _avisar('No encontramos ese perro. Vuelve a seleccionarlo.');
+        return;
+      }
+
+      await _foroRepository.crearPublicacion(
+        idPerro: perro.id,
+        nombrePerro: perro.nombre,
+        usuario: usuario,
+        tipoPublicacion: 'normal',
+        descripcion: descripcion,
+      );
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (error) {
+      if (!mounted) return;
+      final mensaje = error is FirebaseException && error.code == 'permission-denied'
+          ? 'Tu cuenta no tiene permiso para publicar en este foro.'
+          : 'No se pudo publicar. Revisa tu conexión e inténtalo de nuevo.';
+      _avisar(mensaje);
+    } finally {
+      if (mounted) setState(() => _publicando = false);
+    }
+  }
+
+  void _avisar(String texto) {
+    if (mounted) avisar(context, texto, tipo: TipoAviso.error);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colores;
+    return Scaffold(
+      backgroundColor: c.fondo,
+      appBar: AppBar(
+        title: Text(widget.perritoNuevo ? 'Avisar de un perrito nuevo' : 'Nueva publicación'),
+        leading: IconButton(
+          onPressed: () => Navigator.of(context).pop(),
+          icon: const Icono(Iconos.chevronLeft),
+        ),
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+                child: Form(
+                  key: _formulario,
+                  child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (widget.perritoNuevo)
+                      const _ExplicacionPerritoNuevo()
+                    else
+                      _SelectorPerro(
+                        idInicial: widget.idPerro,
+                        seleccionado: _perroSeleccionado,
+                        alSeleccionar: (id) => setState(() => _perroSeleccionado = id),
+                      ),
+                    const SizedBox(height: 20),
+                    TextFormField(
+                      controller: _descripcion,
+                      enabled: !_publicando,
+                      minLines: widget.perritoNuevo ? 4 : 6,
+                      maxLines: 12,
+                      maxLength: widget.perritoNuevo ? 1000 : 2000,
+                      keyboardType: TextInputType.multiline,
+                      textCapitalization: TextCapitalization.sentences,
+                      validator: (valor) => (valor ?? '').trim().isEmpty
+                          ? widget.perritoNuevo
+                              ? 'Descríbelo para que GUAU lo pueda reconocer: color, tamaño, alguna marca o collar.'
+                              : 'Escribe algo antes de publicar: cómo lo viste, dónde estaba o qué necesita.'
+                          : null,
+                      decoration: decoracionCampo(
+                        context,
+                        etiqueta: widget.perritoNuevo ? '¿Cómo es?' : '¿Qué quieres compartir?',
+                        pista: widget.perritoNuevo
+                            ? 'Ej.: café claro, mediano, collar rojo, cojea un poco...'
+                            : 'Cuéntale a la comunidad cómo está el perrito...',
+                        radio: 16,
+                        borde: true,
+                      ),
+                    ),
+                    if (widget.perritoNuevo) ...[
+                      const SizedBox(height: 8),
+                      TextFormField(
+                        controller: _ubicacion,
+                        enabled: !_publicando,
+                        maxLength: 200,
+                        textCapitalization: TextCapitalization.sentences,
+                        decoration: decoracionCampo(
+                          context,
+                          etiqueta: '¿Dónde lo viste? (opcional)',
+                          pista: 'Ej.: Patio Central, entrada principal...',
+                          prefijo: Icono(Iconos.mapPin, size: 20, color: c.textoTenue),
+                          radio: 16,
+                          borde: true,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+              child: Presionable(
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: FilledButton.icon(
+                    onPressed: _publicando ? null : _publicar,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: c.acento,
+                      foregroundColor: c.sobreAcento,
+                      disabledBackgroundColor: c.acento.withValues(alpha: .5),
+                      disabledForegroundColor: c.sobreAcento,
+                      shape: Formas.squircle(16),
+                    ),
+                    icon: _publicando
+                        ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: c.sobreAcento))
+                        : Icono(Iconos.send, color: c.sobreAcento),
+                    label: Text(_publicando ? 'Publicando...' : widget.perritoNuevo ? 'Avisar a GUAU' : 'Publicar', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
-class _SelectorPerro extends StatelessWidget {
+class _ExplicacionPerritoNuevo extends StatelessWidget {
+  const _ExplicacionPerritoNuevo();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colores;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: ShapeDecoration(color: c.contenedor, shape: Formas.squircle(16)),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Container(
+          width: 40,
+          height: 40,
+          decoration: ShapeDecoration(color: c.superficie, shape: Formas.squircle(12)),
+          child: Center(child: Icono(Iconos.pawPrint, size: 22, color: c.acento)),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Perrito sin registrar', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            Text(
+              'Tu aviso se publicará en el foro general. Solo los administradores de GUAU pueden agregar perritos nuevos: con tu descripción podrán buscarlo y decidir si lo registran.',
+              style: TextStyle(fontSize: 13, height: 1.4, color: c.textoSecundario),
+            ),
+          ]),
+        ),
+      ]),
+    );
+  }
+}
+
+class _SelectorPerro extends StatefulWidget {
   const _SelectorPerro({required this.idInicial, required this.seleccionado, required this.alSeleccionar});
-  final String? idInicial, seleccionado;
+
+  final String? idInicial;
+  final String? seleccionado;
   final ValueChanged<String?> alSeleccionar;
+
+  @override
+  State<_SelectorPerro> createState() => _SelectorPerroState();
+}
+
+class _SelectorPerroState extends State<_SelectorPerro> {
+  late final Stream<List<Perro>> _perros = PerrosRepository().observarPerros();
+
   @override
   Widget build(BuildContext context) => StreamBuilder<List<Perro>>(
-    stream: PerrosRepository().observarPerros(),
+    stream: _perros,
     builder: (context, snapshot) {
-      if (!snapshot.hasData) return const Card(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator()));
-      final perros = snapshot.data!;
-      final id = idInicial ?? seleccionado;
-      final perro = id == null
-          ? null
-          : perros.cast<Perro?>().firstWhere((p) => p!.id == id, orElse: () => null);
-      if (idInicial != null && perro != null) return _EtiquetaPerro(perro: perro);
-      return Card(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 10), child: Row(mainAxisSize: MainAxisSize.min, children: [
-        const Text('Foro  '),
-        Expanded(child: DropdownButton<String>(isExpanded: true, value: seleccionado, hint: const Text('Escoja un perrito'), items: perros.map((p) => DropdownMenuItem(value: p.id, child: Text(p.nombre))).toList(), onChanged: alSeleccionar)),
-      ])));
+      if (snapshot.hasError) return const Text('No se pudo cargar la lista de perros.');
+      if (!snapshot.hasData) return const BloqueEsqueleto(alto: 58, radio: 16);
+
+      final perros = snapshot.data!.where((p) => !p.adoptado || p.id == widget.idInicial).toList();
+      if (perros.isEmpty) return const Text('No hay perros disponibles para publicar.');
+
+      final id = widget.idInicial ?? widget.seleccionado;
+      Perro? perro;
+      for (final candidato in perros) {
+        if (candidato.id == id) {
+          perro = candidato;
+          break;
+        }
+      }
+
+      if (widget.idInicial != null) {
+        if (perro == null) return const Text('No encontramos el perro de este foro.');
+        return _EtiquetaPerro(perro: perro);
+      }
+
+      return DropdownButtonFormField<String>(
+        initialValue: perros.any((candidato) => candidato.id == widget.seleccionado)
+            ? widget.seleccionado
+            : null,
+        decoration: decoracionCampo(context, etiqueta: 'Publicar en el foro de', radio: 16, borde: true),
+        validator: (valor) => valor == null ? 'Elige el perrito del que quieres hablar.' : null,
+        borderRadius: BorderRadius.circular(16),
+        hint: const Text('Escoge un perrito'),
+        items: perros.map((p) => DropdownMenuItem(value: p.id, child: Text(p.nombre))).toList(),
+        onChanged: widget.alSeleccionar,
+      );
     },
   );
 }
+
 class _EtiquetaPerro extends StatelessWidget {
-  const _EtiquetaPerro({required this.perro}); final Perro perro;
+  const _EtiquetaPerro({required this.perro});
+
+  final Perro perro;
+
   @override
-  Widget build(BuildContext context) => Card(child: Padding(padding: const EdgeInsets.all(10), child: Row(mainAxisSize: MainAxisSize.min, children: [CircleAvatar(radius: 18, backgroundImage: perro.fotoUrl.isNotEmpty ? CachedNetworkImageProvider(perro.fotoUrl, cacheManager: ImagenesCache.instance) : perro.imagenAsset.isEmpty ? null : AssetImage('fotos/${perro.imagenAsset}'), onBackgroundImageError: (_, __) {}, child: perro.fotoUrl.isEmpty && perro.imagenAsset.isEmpty ? const Icon(Icons.pets) : null), const SizedBox(width: 8), Text('Foro de ${perro.nombre}')])));
+  Widget build(BuildContext context) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(10),
+      child: Row(
+        children: [
+          FotoPerroRedonda(perro: perro, tamano: 36),
+          const SizedBox(width: 8),
+          Expanded(child: Text('Foro de ${perro.nombre}')),
+        ],
+      ),
+    ),
+  );
 }

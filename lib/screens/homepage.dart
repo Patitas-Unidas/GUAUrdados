@@ -1,57 +1,125 @@
+import 'dart:math' as math;
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../widgets/imagen_remota.dart';
+import 'package:guaurdados_oficial/widgets/iconos.dart';
 import 'package:guaurdados_oficial/models/perro.dart';
 import 'package:guaurdados_oficial/screens/camara.dart';
 import 'package:guaurdados_oficial/screens/perfilperro.dart';
 import 'package:guaurdados_oficial/screens/reportar_emergencia.dart';
+import 'package:guaurdados_oficial/services/novedades_descartadas.dart';
+import 'package:guaurdados_oficial/services/alimentaciones.dart';
+import 'package:guaurdados_oficial/services/emergencias.dart';
+import 'package:guaurdados_oficial/services/mis_publicaciones.dart';
+import 'package:guaurdados_oficial/services/moderacion.dart';
+import 'package:guaurdados_oficial/models/publicacion_foro.dart';
+import 'package:guaurdados_oficial/services/cuidados.dart';
+import 'package:guaurdados_oficial/widgets/estado_perro.dart';
 import 'package:guaurdados_oficial/services/perros_repository.dart';
+import 'package:guaurdados_oficial/theme/app_colors.dart';
+import 'package:guaurdados_oficial/theme/app_theme.dart';
+import 'package:guaurdados_oficial/theme/colores_app.dart';
+import 'package:guaurdados_oficial/theme/formas.dart';
+import 'package:guaurdados_oficial/theme/tipografia.dart';
+import 'package:guaurdados_oficial/widgets/aparicion.dart';
+import 'package:guaurdados_oficial/widgets/esqueleto.dart';
+import 'package:guaurdados_oficial/widgets/hoja.dart';
+import 'package:guaurdados_oficial/widgets/logo.dart';
+import 'package:guaurdados_oficial/widgets/presionable.dart';
+import 'package:guaurdados_oficial/widgets/tarjeta_emergencia.dart';
 import 'foro.dart';
 import 'package:guaurdados_oficial/screens/perfilusuario.dart';
+import 'package:guaurdados_oficial/services/rutas.dart';
 
-const _fondo = Color(0xfff0d2c2);
-const _tarjeta = Color(0xfffff9f6);
-const _coral = Color(0xffe85042);
-
-class Homepage extends StatelessWidget {
+class Homepage extends StatefulWidget {
   const Homepage({super.key, PerrosRepository? perrosRepository})
       : _repository = perrosRepository;
 
   final PerrosRepository? _repository;
 
   @override
-  Widget build(BuildContext context) {
-    final repository = _repository ?? PerrosRepository();
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+  State<Homepage> createState() => _HomepageState();
+}
 
-    return Scaffold(
-      backgroundColor: _fondo,
+class _HomepageState extends State<Homepage> {
+  late final PerrosRepository repository = widget._repository ?? PerrosRepository();
+  final uid = FirebaseAuth.instance.currentUser?.uid;
+  late final NovedadesDescartadas _descartadas = NovedadesDescartadas(uid ?? '');
+  late final Stream<List<Perro>> _perros = repository.observarPerros();
+  late final Stream<List<Perro>> _novedadesPerros = repository.observarNovedadesSeguidos(uid ?? '');
+  late final Stream<List<Map<String, dynamic>>> _novedadesForo = repository.observarPublicacionesForoSeguidos(uid ?? '');
+
+  @override
+  void initState() {
+    super.initState();
+    Alimentaciones.escuchar();
+    Emergencias.escuchar();
+    MisPublicaciones.escuchar();
+    Moderacion.escuchar();
+    _vigilados.addListener(_refrescar);
+    _descartadas.cargar().then((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _vigilados.removeListener(_refrescar);
+    super.dispose();
+  }
+
+  void _refrescar() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colores;
+
+    return AppTheme.conBotonCamara(context, Scaffold(
+      backgroundColor: c.fondoCalido,
       appBar: AppBar(
         toolbarHeight: 76,
-        backgroundColor: _fondo,
+        backgroundColor: c.fondoCalido,
         elevation: 0,
         titleSpacing: 18,
         title: Row(
           children: [
-            Image.asset('fotos/Letras.png', width: 154),
+            const NombreGUAUrdados(ancho: 154),
             const Spacer(),
-            IconButton.filled(
-              onPressed: () {},
-              style: IconButton.styleFrom(
-                backgroundColor: Colors.white,
-                foregroundColor: const Color(0xffff8500),
+            StreamBuilder<List<Perro>>(
+              stream: _novedadesPerros,
+              builder: (context, snapshotPerros) => StreamBuilder<List<Map<String, dynamic>>>(
+                stream: _novedadesForo,
+                builder: (context, snapshotForo) {
+                  final totalNovedades = _armarNovedades(c, snapshotForo.data, snapshotPerros.data, _descartadas, uid).length;
+                  return _Campana(
+                    total: totalNovedades,
+                    alTocar: () => mostrarHoja(
+                      context,
+                      builder: (_) => _HojaNovedades(
+                        repository: repository,
+                        uid: uid ?? '',
+                        descartadas: _descartadas,
+                        alDescartar: () => setState(() {}),
+                      ),
+                    ),
+                  );
+                },
               ),
-              icon: const Icon(Icons.notifications_none),
             ),
             const SizedBox(width: 9),
             ElevatedButton(
               onPressed: () => ReportarEmergencia.mostrar(context),
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xffff0041),
-                foregroundColor: Colors.white,
+                backgroundColor: c.emergencia,
+                foregroundColor: c.sobreAcento,
                 elevation: 3,
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                shape: const StadiumBorder(),
+                shape: Formas.squircle(20),
               ),
               child: const Text('Emergencia', style: TextStyle(fontSize: 12)),
             ),
@@ -59,38 +127,47 @@ class Homepage extends StatelessWidget {
         ),
       ),
       body: StreamBuilder<List<Perro>>(
-        stream: repository.observarPerros(),
+        stream: _perros,
         builder: (context, snapshot) {
           if (snapshot.hasError) return _EstadoError(error: snapshot.error);
-          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
 
-          final perros = snapshot.data!;
+          final perros = snapshot.data == null ? null : ([...snapshot.data!]..sort((a, b) => _paraOrdenar(a.nombre).compareTo(_paraOrdenar(b.nombre))));
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (uid != null) _PerrosSeguidos(repository: repository, uid: uid),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(18, 10, 18, 8),
-                child: BotonForo(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 0),
+                child: Row(children: [
+                  Expanded(
+                    child: Text('Patitas seguidas', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700).display),
+                  ),
+                  const BotonForo(),
+                ]),
               ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(18, 8, 18, 5),
+              if (uid != null) _PerrosSeguidos(repository: repository, uid: uid!),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 6, 18, 5),
                 child: Text(
                   'Todos los perritos',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700).display,
                 ),
               ),
               Expanded(
-                child: perros.isEmpty
-                    ? const Center(child: Text('Aún no hay perros publicados.'))
-                    : ListaTodosLosPerros(listaPerros: perros),
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 300),
+                  child: perros == null
+                      ? const _ListaEsqueleto()
+                      : perros.isEmpty
+                          ? const Center(child: Text('Aún no hay perros publicados.'))
+                          : ListaTodosLosPerros(listaPerros: perros),
+                ),
               ),
             ],
           );
         },
       ),
       bottomNavigationBar: const _NavegacionInferior(),
-    );
+    ));
   }
 }
 
@@ -103,24 +180,18 @@ class _PerrosSeguidos extends StatelessWidget {
   Widget build(BuildContext context) => StreamBuilder<List<Perro>>(
         stream: repository.observarPerrosSeguidos(uid),
         builder: (context, snapshot) {
-          if (!snapshot.hasData) return const SizedBox.shrink();
+          if (!snapshot.hasData) return const _SeguidosEsqueleto();
           if (snapshot.data!.isEmpty) {
             return const Padding(
-              padding: EdgeInsets.fromLTRB(18, 8, 18, 10),
+              padding: EdgeInsets.fromLTRB(18, 14, 18, 6),
               child: _MensajeSinSeguidos(),
             );
           }
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(18, 8, 18, 2),
-                child: Text('Patitas seguidas',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-              ),
-              ListaPerrosSeguidos(listaPerrosSeguidos: snapshot.data!),
-            ],
-          );
+          final seguidos = [...snapshot.data!]..sort((a, b) {
+            final porFecha = (b.actualizadoEn?.millisecondsSinceEpoch ?? 0).compareTo(a.actualizadoEn?.millisecondsSinceEpoch ?? 0);
+            return porFecha != 0 ? porFecha : _paraOrdenar(a.nombre).compareTo(_paraOrdenar(b.nombre));
+          });
+          return ListaPerrosSeguidos(listaPerrosSeguidos: seguidos);
         },
       );
 }
@@ -132,21 +203,18 @@ class _MensajeSinSeguidos extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     width: double.infinity,
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-    decoration: BoxDecoration(
-      color: const Color(0xfffff9f6),
-      borderRadius: BorderRadius.circular(18),
-    ),
-    child: const Row(
+    decoration: Formas.fondo(context.colores.superficieSuave, 18),
+    child: Row(
       children: [
-        Icon(Icons.pets_outlined, size: 28, color: _coral),
-        SizedBox(width: 10),
+        Icono(Iconos.pawPrint, size: 28, color: context.colores.acento),
+        const SizedBox(width: 10),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Aún no sigues a ningún perrito', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-              SizedBox(height: 2),
-              Text('Conoce a nuestros perritos y sigue a tus favoritos.', style: TextStyle(fontSize: 11, color: Color(0xff776d68))),
+              const Text('Aún no sigues a ningún perrito', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 2),
+              Text('Conoce a nuestros perritos y sigue a tus favoritos.', style: TextStyle(fontSize: 11, color: context.colores.textoSecundario)),
             ],
           ),
         ),
@@ -161,15 +229,21 @@ class ListaPerrosSeguidos extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-        height: 184,
+        height: 82,
         child: ListView.separated(
-          padding: const EdgeInsets.fromLTRB(18, 10, 18, 6),
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 4),
           scrollDirection: Axis.horizontal,
           itemCount: listaPerrosSeguidos.length,
-          separatorBuilder: (_, __) => const SizedBox(width: 12),
-          itemBuilder: (context, index) => _TarjetaPerro(
-            perro: listaPerrosSeguidos[index],
-            compacta: true,
+          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          physics: const BouncingScrollPhysics(),
+          itemBuilder: (context, index) => Aparicion(
+            indice: index,
+            child: Presionable(
+              child: _TarjetaPerro(
+                perro: listaPerrosSeguidos[index],
+                compacta: true,
+              ),
+            ),
           ),
         ),
       );
@@ -180,36 +254,78 @@ class ListaTodosLosPerros extends StatelessWidget {
   final List<Perro> listaPerros;
 
   @override
-  Widget build(BuildContext context) => ListView.separated(
-        padding: const EdgeInsets.fromLTRB(18, 8, 18, 20),
-        itemCount: listaPerros.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 10),
-        itemBuilder: (context, index) => _TarjetaPerro(perro: listaPerros[index]),
+  Widget build(BuildContext context) {
+    final c = context.colores;
+    final perros = [...listaPerros.where((p) => !p.adoptado), ...listaPerros.where((p) => p.adoptado)];
+    return ListView.separated(
+        padding: const EdgeInsets.fromLTRB(18, 8, 18, 56),
+        itemCount: perros.length + 1,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        itemBuilder: (context, index) => index == perros.length
+            ? Padding(
+                padding: const EdgeInsets.fromLTRB(6, 6, 6, 0),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Icono(Iconos.info, size: 16, color: c.textoTenue),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '¿Falta algún perrito? Solo los administradores de GUAU pueden agregar perritos nuevos. Si ves uno que no está, avísales por el foro.',
+                      style: TextStyle(fontSize: 12.5, height: 1.35, color: c.textoTenue),
+                    ),
+                  ),
+                ]),
+              )
+            : Aparicion(
+                indice: index,
+                child: Presionable(escala: .97, child: _TarjetaPerro(perro: perros[index])),
+              ),
       );
+  }
 }
 
-class _TarjetaPerro extends StatelessWidget {
+class _TarjetaPerro extends StatefulWidget {
   const _TarjetaPerro({required this.perro, this.compacta = false});
   final Perro perro;
   final bool compacta;
 
   @override
-  Widget build(BuildContext context) {
-    final contenido = compacta ? _contenidoCompacto() : _contenidoLista();
+  State<_TarjetaPerro> createState() => _TarjetaPerroState();
+}
+
+class _TarjetaPerroState extends State<_TarjetaPerro> {
+  final _claveFoto = GlobalKey();
+
+  Perro get perro => widget.perro;
+  bool get compacta => widget.compacta;
+
+  void _abrirPerfil() {
+    final caja = _claveFoto.currentContext?.findRenderObject() as RenderBox?;
+    final origen = caja == null ? null : caja.localToGlobal(Offset.zero) & caja.size;
+    Navigator.push(context, PerfilPerro.ruta(perro, origenFoto: origen, radioOrigen: compacta ? 20 : 10));
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+        valueListenable: Alimentaciones.recientes,
+        builder: (context, _, _) => _tarjeta(context, Cuidados(perro, alimentaciones: Alimentaciones.de(perro.id)).estado),
+      );
+
+  Widget _tarjeta(BuildContext context, EstadoPerro estado) {
+    final c = context.colores;
+    final contenido = compacta ? _contenidoCompacto(estado) : _contenidoLista(c, estado);
+    final forma = Formas.squircle(compacta ? 16 : 18);
     return Material(
-      color: _tarjeta,
-      borderRadius: BorderRadius.circular(compacta ? 20 : 18),
+      color: c.superficieSuave,
+      shape: forma,
       child: InkWell(
-        borderRadius: BorderRadius.circular(compacta ? 20 : 18),
-        onTap: () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => PerfilPerro(idPerro: perro.id)),
-        ),
+        customBorder: forma,
+        onTap: _abrirPerfil,
         child: SizedBox(
-          width: compacta ? 138 : double.infinity,
-          height: compacta ? 160 : 88,
+          width: compacta ? 152 : double.infinity,
+          height: compacta ? 64 : 88,
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: EdgeInsets.all(compacta ? 10 : 12),
             child: contenido,
           ),
         ),
@@ -217,23 +333,41 @@ class _TarjetaPerro extends StatelessWidget {
     );
   }
 
-  Widget _contenidoCompacto() => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Center(child: _FotoPerro(perro: perro, size: 54, circular: true)),
-          const SizedBox(height: 8),
-          Text(perro.nombre,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w600)),
-          const Spacer(),
-          _EtiquetaEstado(estado: perro.estado, compacta: true),
-        ],
-      );
+  Widget _contenidoCompacto(EstadoPerro estado) {
+    final c = context.colores;
+    final (_, color) = c.tono(estado.gravedad);
+    return Row(children: [
+      _FotoPerro(key: _claveFoto, perro: perro, size: 40, circular: true),
+      const SizedBox(width: 10),
+      Expanded(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(perro.nombre,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 2),
+            Row(children: [
+              Container(width: 6, height: 6, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(estado.texto,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w600)),
+              ),
+            ]),
+          ],
+        ),
+      ),
+    ]);
+  }
 
-  Widget _contenidoLista() => Row(
+  Widget _contenidoLista(ColoresApp c, EstadoPerro estado) => Row(
         children: [
-          _FotoPerro(perro: perro, size: 52),
+          _FotoPerro(key: _claveFoto, perro: perro, size: 52),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -245,76 +379,139 @@ class _TarjetaPerro extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 3),
-                Row(children: [
-                  const Icon(Icons.access_time, size: 13, color: Color(0xff867d78)),
-                  const SizedBox(width: 3),
-                  Expanded(
-                    child: Text(_fechaRelativa(perro.actualizadoEn),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12, color: Color(0xff625b57))),
-                  ),
-                ]),
+                Builder(builder: (context) {
+                  final aviso = perro.adoptado ? null : Cuidados(perro, alimentaciones: Alimentaciones.de(perro.id)).principal;
+                  final color = aviso == null ? c.textoSecundario : c.tono(aviso.gravedad).$2;
+                  final icono = perro.adoptado
+                      ? Iconos.heart
+                      : aviso == null
+                          ? Iconos.clock
+                          : aviso.gravedad == Gravedad.urgente
+                              ? Iconos.triangleAlert
+                              : Iconos.circleAlert;
+                  return Row(children: [
+                    Icono(icono, size: 13, color: aviso == null ? c.textoTenue : color),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(perro.adoptado ? 'Ya tiene un hogar' : aviso?.texto ?? _fechaRelativa(perro.actualizadoEn),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: color, fontWeight: aviso == null ? null : FontWeight.w600)),
+                    ),
+                  ]);
+                }),
               ],
             ),
           ),
           const SizedBox(width: 8),
-          _EtiquetaEstado(estado: perro.estado),
-          const Icon(Icons.chevron_right, color: Color(0xffd8cfca)),
+          PildoraEstado(estado),
+          Icono(Iconos.chevronRight, color: c.divisor),
         ],
       );
 }
 
 class _FotoPerro extends StatelessWidget {
-  const _FotoPerro({required this.perro, required this.size, this.circular = false});
+  const _FotoPerro({super.key, required this.perro, required this.size, this.circular = false});
   final Perro perro;
   final double size;
   final bool circular;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colores;
     final image = perro.fotoUrl.isNotEmpty
-        ? ImagenRemota(url: perro.fotoUrl, fit: BoxFit.cover, error: _sinImagen())
+        ? ImagenRemota(url: perro.fotoUrl, fit: BoxFit.cover, alignment: perro.encuadre, cargando: BloqueEsqueleto(circular: circular, radio: 10), error: _sinImagen(c))
         : perro.imagenAsset.isNotEmpty
-            ? Image.asset('fotos/${perro.imagenAsset}', fit: BoxFit.cover, errorBuilder: (_, __, ___) => _sinImagen())
-            : _sinImagen();
+            ? Image.asset('fotos/${perro.imagenAsset}', fit: BoxFit.cover, alignment: perro.encuadre, errorBuilder: (_, _, _) => _sinImagen(c))
+            : _sinImagen(c);
     return SizedBox(
       width: size,
       height: size,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(circular ? size / 2 : 10),
-        child: image,
-      ),
+      child: circular
+          ? ClipOval(child: image)
+          : ClipRSuperellipse(borderRadius: BorderRadius.circular(10), child: image),
     );
   }
 
-  Widget _sinImagen() => const ColoredBox(
-        color: Color(0xffe7d9ff),
-        child: Icon(Icons.pets, color: Color(0xff6345a2)),
+  Widget _sinImagen(ColoresApp c) => ColoredBox(
+        color: c.contenedor,
+        child: Icono(Iconos.pawPrint, color: c.textoTenue),
       );
 }
 
-class _EtiquetaEstado extends StatelessWidget {
-  const _EtiquetaEstado({required this.estado, this.compacta = false});
-  final String estado;
-  final bool compacta;
+class _SeguidosEsqueleto extends StatelessWidget {
+  const _SeguidosEsqueleto();
 
   @override
-  Widget build(BuildContext context) {
-    final saludable = estado.toLowerCase() == 'saludable';
-    final color = saludable ? const Color(0xff35ae7b) : const Color(0xffff8d17);
-    final fondo = saludable ? const Color(0xffe4f5ec) : const Color(0xffffedda);
-    final texto = saludable ? estado : estado == 'Sin estado' ? estado : 'Revisar';
-    return Container(
-      constraints: BoxConstraints(maxWidth: compacta ? 112 : 72),
-      padding: EdgeInsets.symmetric(horizontal: compacta ? 7 : 9, vertical: 7),
-      decoration: BoxDecoration(color: fondo, borderRadius: BorderRadius.circular(18)),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (compacta) ...[Container(width: 5, height: 5, decoration: BoxDecoration(color: color, shape: BoxShape.circle)), const SizedBox(width: 4)],
-        Text(texto, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: color, fontSize: compacta ? 10 : 11, fontWeight: FontWeight.w600)),
-      ]),
-    );
-  }
+  Widget build(BuildContext context) => SizedBox(
+        height: 82,
+        child: ListView.separated(
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 4),
+          scrollDirection: Axis.horizontal,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: 3,
+          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          itemBuilder: (context, _) => Container(
+            width: 152,
+            padding: const EdgeInsets.all(10),
+            decoration: Formas.fondo(context.colores.superficieSuave, 16),
+            child: const Row(children: [
+              BloqueEsqueleto(ancho: 40, alto: 40, circular: true),
+              SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    BloqueEsqueleto(ancho: 70, alto: 13),
+                    SizedBox(height: 6),
+                    BloqueEsqueleto(ancho: 50, alto: 10),
+                  ],
+                ),
+              ),
+            ]),
+          ),
+        ),
+      );
+}
+
+class _ListaEsqueleto extends StatelessWidget {
+  const _ListaEsqueleto();
+
+  @override
+  Widget build(BuildContext context) => ListView.separated(
+        padding: const EdgeInsets.fromLTRB(18, 8, 18, 20),
+        physics: const NeverScrollableScrollPhysics(),
+        itemCount: 6,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (context, _) => Container(
+          height: 88,
+          padding: const EdgeInsets.all(12),
+          decoration: Formas.fondo(context.colores.superficieSuave, 18),
+          child: const Row(children: [
+            BloqueEsqueleto(ancho: 52, alto: 52, radio: 10),
+            SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  BloqueEsqueleto(ancho: 110, alto: 16),
+                  SizedBox(height: 8),
+                  BloqueEsqueleto(ancho: 80, alto: 12),
+                ],
+              ),
+            ),
+            SizedBox(width: 8),
+            BloqueEsqueleto(ancho: 72, alto: 28, radio: 14),
+          ]),
+        ),
+      );
+}
+
+String _paraOrdenar(String nombre) {
+  const tildes = {'á': 'a', 'é': 'e', 'í': 'i', 'ó': 'o', 'ú': 'u', 'ü': 'u', 'ñ': 'n~'};
+  return nombre.toLowerCase().split('').map((letra) => tildes[letra] ?? letra).join();
 }
 
 String _fechaRelativa(dynamic timestamp) {
@@ -323,7 +520,7 @@ String _fechaRelativa(dynamic timestamp) {
   if (difference.inMinutes < 1) return 'Hace unos instantes';
   if (difference.inMinutes < 60) return 'Hace ${difference.inMinutes} min';
   if (difference.inHours < 24) return 'Hace ${difference.inHours} h';
-  return 'Hace ${difference.inDays} días';
+  return 'Hace ${difference.inDays} ${difference.inDays == 1 ? 'día' : 'días'}';
 }
 
 class _EstadoError extends StatelessWidget {
@@ -336,14 +533,22 @@ class _EstadoError extends StatelessWidget {
 class BotonForo extends StatelessWidget {
   const BotonForo({super.key});
   @override
-  Widget build(BuildContext context) => SizedBox(
-        width: double.infinity,
-        height: 39,
-        child: FilledButton.icon(
-          style: FilledButton.styleFrom(backgroundColor: _coral, shape: const StadiumBorder()),
-          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const Foro())),
-          icon: const Icon(Icons.chat_bubble_outline, size: 18),
-          label: const Text('Foros', style: TextStyle(fontWeight: FontWeight.w700)),
+  Widget build(BuildContext context) => Presionable(
+        child: SizedBox(
+          height: 34,
+          child: FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: context.colores.acento,
+              foregroundColor: context.colores.sobreAcento,
+              shape: Formas.squircle(14),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              minimumSize: const Size(0, 34),
+              tapTargetSize: MaterialTapTargetSize.padded,
+            ),
+            onPressed: () => abrir(context, Foro.ruta()),
+            icon: const Icono(Iconos.messageCircle, size: 16),
+            label: const Text('Foros', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+          ),
         ),
       );
 }
@@ -351,10 +556,12 @@ class BotonForo extends StatelessWidget {
 class _NavegacionInferior extends StatelessWidget {
   const _NavegacionInferior();
   @override
-  Widget build(BuildContext context) => SizedBox(
-        height: 86,
+  Widget build(BuildContext context) {
+    final c = context.colores;
+    return SizedBox(
+        height: (62 + MediaQuery.paddingOf(context).bottom).clamp(86.0, double.infinity),
         child: Stack(clipBehavior: Clip.none, alignment: Alignment.topCenter, children: [
-          Container(color: const Color(0xfff4bea5)),
+          Container(color: c.navegacion),
           Positioned(
             left: 0,
             right: 0,
@@ -365,7 +572,7 @@ class _NavegacionInferior extends StatelessWidget {
                 IconButton(
                   tooltip: 'Inicio',
                   onPressed: () {},
-                  icon: const Icon(Icons.home_outlined, color: _coral, size: 32),
+                  icon: Icono(Iconos.house, color: c.acento, size: 32),
                 ),
                 const SizedBox(width: 48),
                 IconButton(
@@ -374,7 +581,7 @@ class _NavegacionInferior extends StatelessWidget {
                     context,
                     MaterialPageRoute(builder: (_) => const PerfilUsuario()),
                   ),
-                  icon: const Icon(Icons.person_outline, color: Color(0xff776d68), size: 31),
+                  icon: Icono(Iconos.user, color: c.textoSecundario, size: 31),
                 ),
               ],
             ),
@@ -384,7 +591,419 @@ class _NavegacionInferior extends StatelessWidget {
                 context,
                 MaterialPageRoute(builder: (_) => const Camara()),
               ),
-              child: Container(width: 78, height: 78, decoration: const BoxDecoration(color: _coral, shape: BoxShape.circle), child: const Icon(Icons.camera_alt_outlined, color: Colors.white, size: 31)))),
+              child: Container(width: 78, height: 78, decoration: BoxDecoration(color: c.acento, shape: BoxShape.circle), child: Icono(Iconos.camera, color: c.sobreAcento, size: 31)))),
         ]),
       );
+  }
+}
+
+class _Campana extends StatefulWidget {
+  const _Campana({required this.total, required this.alTocar});
+  final int total;
+  final VoidCallback alTocar;
+
+  @override
+  State<_Campana> createState() => _CampanaState();
+}
+
+class _CampanaState extends State<_Campana> with SingleTickerProviderStateMixin {
+  late final AnimationController _meneo = AnimationController(vsync: this, duration: const Duration(milliseconds: 800));
+
+  @override
+  void didUpdateWidget(_Campana anterior) {
+    super.didUpdateWidget(anterior);
+    if (widget.total > anterior.total) _meneo.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _meneo.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colores;
+    final hay = widget.total > 0;
+    return Stack(clipBehavior: Clip.none, children: [
+      Presionable(
+        child: IconButton.filled(
+          tooltip: 'Novedades',
+          onPressed: widget.alTocar,
+          style: IconButton.styleFrom(backgroundColor: c.superficie, foregroundColor: c.advertencia),
+          icon: AnimatedBuilder(
+            animation: _meneo,
+            builder: (context, campana) {
+              final t = _meneo.value;
+              return Transform.rotate(
+                angle: math.sin(t * math.pi * 6) * (1 - t) * .4,
+                alignment: Alignment.topCenter,
+                child: campana,
+              );
+            },
+            child: const Icono(Iconos.bell),
+          ),
+        ),
+      ),
+      Positioned(
+        top: -3,
+        right: -3,
+        child: AnimatedScale(
+          scale: hay ? 1 : 0,
+          duration: Duration(milliseconds: hay ? 420 : 220),
+          curve: hay ? Curves.easeOutBack : Curves.easeIn,
+          child: Container(
+            constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+            padding: const EdgeInsets.symmetric(horizontal: 5),
+            alignment: Alignment.center,
+            decoration: ShapeDecoration(color: c.emergencia, shape: const StadiumBorder()),
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 260),
+              transitionBuilder: (numero, animacion) => ScaleTransition(scale: animacion, child: numero),
+              child: Text(
+                '${widget.total}',
+                key: ValueKey(widget.total),
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: c.sobreAcento),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ]);
+  }
+}
+
+class _HojaNovedades extends StatefulWidget {
+  const _HojaNovedades({required this.repository, required this.uid, required this.descartadas, required this.alDescartar});
+  final PerrosRepository repository;
+  final String uid;
+  final NovedadesDescartadas descartadas;
+  final VoidCallback alDescartar;
+
+  @override
+  State<_HojaNovedades> createState() => _HojaNovedadesState();
+}
+
+class _HojaNovedadesState extends State<_HojaNovedades> with SingleTickerProviderStateMixin {
+  late final Stream<List<Perro>> _perros = widget.repository.observarNovedadesSeguidos(widget.uid);
+  late final Stream<List<Map<String, dynamic>>> _foro = widget.repository.observarPublicacionesForoSeguidos(widget.uid);
+  late final AnimationController _vaciado = AnimationController(vsync: this, duration: const Duration(milliseconds: 560));
+  bool _vaciando = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _vigilados.addListener(_refrescar);
+  }
+
+  @override
+  void dispose() {
+    _vigilados.removeListener(_refrescar);
+    _vaciado.dispose();
+    super.dispose();
+  }
+
+  void _refrescar() {
+    if (mounted) setState(() {});
+  }
+
+  void _descartar(_Novedad novedad) {
+    HapticFeedback.lightImpact();
+    widget.descartadas.descartar({novedad.clave: novedad.version});
+    setState(() {});
+    widget.alDescartar();
+  }
+
+  Future<void> _borrarTodo(List<_Novedad> novedades) async {
+    HapticFeedback.mediumImpact();
+    setState(() => _vaciando = true);
+    await _vaciado.forward(from: 0);
+    if (!mounted) return;
+    widget.descartadas.descartar({for (final n in novedades) n.clave: n.version});
+    setState(() => _vaciando = false);
+    widget.alDescartar();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colores;
+    return Container(
+      height: MediaQuery.sizeOf(context).height * .6,
+      decoration: ShapeDecoration(color: c.fondo, shape: Formas.squircleArriba(28)),
+      padding: EdgeInsets.fromLTRB(16, 10, 16, 12 + MediaQuery.paddingOf(context).bottom),
+      child: StreamBuilder<List<Perro>>(
+        stream: _perros,
+        builder: (context, snapshotPerros) => StreamBuilder<List<Map<String, dynamic>>>(
+          stream: _foro,
+          builder: (context, snapshotForo) {
+            final cargando = !snapshotForo.hasData;
+            final novedades = _armarNovedades(c, snapshotForo.data, snapshotPerros.data, widget.descartadas, widget.uid);
+            final hay = !cargando && novedades.isNotEmpty;
+
+            final Widget contenido;
+            if (cargando) {
+              contenido = ListView.separated(
+                key: const ValueKey('cargando'),
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: 3,
+                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                itemBuilder: (_, _) => const BloqueEsqueleto(alto: 64, radio: 16),
+              );
+            } else if (!hay) {
+              contenido = Center(
+                key: const ValueKey('vacio'),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Aparicion(child: Icono(Iconos.pawPrint, size: 44, color: c.acento)),
+                  const SizedBox(height: 10),
+                  Aparicion(
+                    indice: 1,
+                    child: Text('¡Estás al día con tus perritos!', textAlign: TextAlign.center, style: TextStyle(color: c.textoSecundario)),
+                  ),
+                ]),
+              );
+            } else {
+              contenido = ListView.separated(
+                key: const ValueKey('lista'),
+                physics: const BouncingScrollPhysics(),
+                itemCount: novedades.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                itemBuilder: (context, index) => _tarjeta(c, novedades[index], index, novedades.length),
+              );
+            }
+
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Center(
+                child: Container(width: 36, height: 4, margin: const EdgeInsets.only(bottom: 12), decoration: Formas.fondo(c.divisor, 2)),
+              ),
+              SizedBox(
+                height: 44,
+                child: Row(children: [
+                  Expanded(
+                    child: Text('Novedades recientes', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800).display),
+                  ),
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 250),
+                    transitionBuilder: (boton, animacion) => FadeTransition(
+                      opacity: animacion,
+                      child: ScaleTransition(scale: animacion, child: boton),
+                    ),
+                    child: hay && !_vaciando
+                        ? TextButton.icon(
+                            key: const ValueKey('borrar'),
+                            onPressed: () => _borrarTodo(novedades),
+                            icon: Icono(Iconos.trash2, size: 16, color: c.acento),
+                            label: Text('Borrar todo', style: TextStyle(color: c.acento, fontWeight: FontWeight.w600)),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ]),
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 250),
+                curve: Curves.easeOut,
+                child: hay
+                    ? Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Text('Desliza una novedad hacia un lado para descartarla.', style: TextStyle(fontSize: 12, color: c.textoTenue)),
+                      )
+                    : const SizedBox(width: double.infinity),
+              ),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 350),
+                  switchInCurve: Curves.easeOutBack,
+                  transitionBuilder: (hijo, animacion) => FadeTransition(
+                    opacity: animacion,
+                    child: ScaleTransition(scale: Tween(begin: .92, end: 1.0).animate(animacion), child: hijo),
+                  ),
+                  child: contenido,
+                ),
+              ),
+            ]);
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _tarjeta(ColoresApp c, _Novedad n, int index, int total) {
+    Widget fondo(Alignment lado) => Container(
+      alignment: lado,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      decoration: Formas.fondo(c.emergencia.withValues(alpha: .14), 16),
+      child: Icono(Iconos.trash2, size: 20, color: c.emergencia),
+    );
+
+    Widget tarjeta = Dismissible(
+      key: ValueKey(n.clave),
+      onDismissed: (_) => _descartar(n),
+      background: fondo(Alignment.centerLeft),
+      secondaryBackground: fondo(Alignment.centerRight),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: n.publicacion == null ? null : () => abrirComentarios(context, n.publicacion!),
+        child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: Formas.fondo(c.superficie, 16),
+        child: Row(children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: Formas.fondo(n.color.withValues(alpha: .12), 12),
+            child: Icono(n.icono, size: 20, color: n.color),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(n.titulo, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 2),
+              Text(n.detalle, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: c.textoSecundario)),
+            ]),
+          ),
+          if (n.publicacion != null) Icono(Iconos.chevronRight, size: 18, color: c.textoTenue),
+        ]),
+      ),
+      ),
+    );
+
+    if (_vaciando) {
+      final inicio = total <= 1 ? 0.0 : index / (total - 1) * .45;
+      final salida = _vaciado.drive(CurveTween(curve: Interval(inicio, inicio + .55, curve: Curves.easeInCubic)));
+      tarjeta = AnimatedBuilder(
+        animation: salida,
+        builder: (context, hijo) => Opacity(
+          opacity: 1 - salida.value,
+          child: Transform.translate(offset: Offset(salida.value * 140, 0), child: hijo),
+        ),
+        child: tarjeta,
+      );
+    }
+
+    return Aparicion(indice: index, child: tarjeta);
+  }
+}
+
+const _antiguedadMaxima = novedadesRecientes;
+
+final _vigilados = Listenable.merge([Emergencias.recientes, Alimentaciones.recientes, MisPublicaciones.recientes, Moderacion.bloqueados]);
+
+List<_Novedad> _armarNovedades(ColoresApp c, List<Map<String, dynamic>>? foro, List<Perro>? seguidos, NovedadesDescartadas descartadas, String? uid) {
+  final ahora = DateTime.now();
+  final limite = ahora.subtract(_antiguedadMaxima);
+  final novedades = <_Novedad>[];
+  final idsSeguidos = {for (final p in seguidos ?? const <Perro>[]) p.id};
+
+  for (final e in Emergencias.recientes.value) {
+    if (e.creadoPor == uid || !e.visibleEnForo(ahora)) continue;
+    if (e.idsPerros.isNotEmpty && !e.idsPerros.any(idsSeguidos.contains)) continue;
+    final fecha = e.ultimaNovedad;
+    final clave = 'emergencia_${e.id}';
+    final version = fecha?.millisecondsSinceEpoch ?? 0;
+    if (descartadas.estaDescartada(clave, version)) continue;
+    novedades.add(_Novedad(
+      clave: clave,
+      version: version,
+      fecha: fecha,
+      fijada: e.enCurso,
+      icono: e.enCurso ? iconoEmergencia(e.tipo) : iconoCierre(e.estado),
+      color: c.colorEmergencia(e.estado),
+      titulo: e.enCurso ? 'Emergencia: ${e.tipo} · ${e.nombres}' : 'Terminó la emergencia de ${e.nombres}',
+      detalle: e.enCurso
+          ? [if (e.ubicacion.isNotEmpty) e.ubicacion, haceCuanto(e.creadoEn)].join(' · ')
+          : [e.estado.texto, if (e.nota.isNotEmpty) '"${e.nota}"', haceCuanto(e.cerradaEn)].join(' · '),
+    ));
+  }
+
+  for (final p in seguidos ?? const <Perro>[]) {
+    final cuidados = Cuidados(p, alimentaciones: Alimentaciones.de(p.id), ahora: ahora);
+    void alerta(String tipo, DateTime ultima, Duration limiteAlerta, IconData icono, String titulo, bool urgente) {
+      final clave = '${tipo}_${p.id}';
+      final version = ultima.millisecondsSinceEpoch;
+      if (descartadas.estaDescartada(clave, version)) return;
+      novedades.add(_Novedad(
+        clave: clave,
+        version: version,
+        fecha: ultima.add(limiteAlerta),
+        icono: icono,
+        color: urgente ? c.emergenciaTexto : c.advertenciaTexto,
+        titulo: titulo,
+        detalle: 'Último registro el ${fechaLarga(ultima)} a las ${hora(ultima)}',
+      ));
+    }
+
+    if (cuidados.sinComerHaceMucho) {
+      alerta('sin_comer', cuidados.ultimaComidaEn!, ReglasCuidado.ventana, Iconos.utensils,
+          '${p.nombre} no ha comido en ${duracion(cuidados.desdeUltimaComida!)}', cuidados.sinComerUrgente);
+    }
+    if (cuidados.sinAguaHaceMucho) {
+      alerta('sin_agua', cuidados.ultimaAguaEn!, ReglasCuidado.sinAgua, Iconos.droplet,
+          '${p.nombre} no ha tomado agua en ${duracion(cuidados.desdeUltimaAgua!)}', cuidados.sinAguaUrgente);
+    }
+  }
+
+  for (final f in foro ?? <Map<String, dynamic>>[]) {
+    if (uid != null && f['idUsuario'] == uid) continue;
+    final tipo = f['tipoPublicacion'];
+    if (tipo != 'alimentacion' && tipo != 'estado_medico' && Moderacion.estaBloqueado(f['idUsuario'] as String?)) continue;
+    final crudo = f['fecha'];
+    final fecha = crudo is Timestamp ? crudo.toDate() : null;
+    if (fecha != null && fecha.isBefore(limite)) continue;
+    final clave = 'foro_${f['id']}';
+    final version = fecha?.millisecondsSinceEpoch ?? 0;
+    if (descartadas.estaDescartada(clave, version)) continue;
+    final usuario = f['nombreUsuario'] ?? 'Alguien';
+    final perro = f['nombrePerro'];
+    final comentario = '${f['comentario'] ?? ''}'.trim();
+    final cuando = fecha == null ? 'Recién' : _fechaRelativa(Timestamp.fromDate(fecha));
+    novedades.add(_Novedad(
+      clave: clave,
+      version: version,
+      fecha: fecha,
+      icono: tipo == 'alimentacion' ? Iconos.utensils : tipo == 'estado_medico' ? Iconos.stethoscope : Iconos.messageCircle,
+      color: tipo == 'alimentacion' ? c.acento : tipo == 'estado_medico' ? c.medico : AppColors.azulAgua,
+      titulo: tipo == 'alimentacion'
+          ? '$usuario registró alimentación para $perro'
+          : tipo == 'estado_medico'
+              ? '$usuario actualizó el estado médico de $perro'
+              : '$usuario publicó en el foro de $perro',
+      detalle: comentario.isEmpty || tipo == 'alimentacion' ? cuando : '"$comentario" · $cuando',
+    ));
+  }
+  for (final p in MisPublicaciones.recientes.value) {
+    final fecha = p.ultimoComentarioEn;
+    if (fecha == null || fecha.isBefore(limite) || p.ultimoComentarioPor == uid || p.numComentarios == 0) continue;
+    if (Moderacion.estaBloqueado(p.ultimoComentarioPor)) continue;
+    final clave = 'comentario_${p.id}';
+    final version = fecha.millisecondsSinceEpoch;
+    if (descartadas.estaDescartada(clave, version)) continue;
+    final texto = p.descripcion.trim();
+    novedades.add(_Novedad(
+      clave: clave,
+      version: version,
+      fecha: fecha,
+      icono: Iconos.messageCircle,
+      color: AppColors.azulAgua,
+      titulo: '${p.ultimoComentarioDe ?? 'Alguien'} comentó tu publicación',
+      detalle: [if (texto.isNotEmpty) '"$texto"', _fechaRelativa(Timestamp.fromDate(fecha))].join(' · '),
+      publicacion: p,
+    ));
+  }
+  novedades.sort((a, b) {
+    if (a.fijada != b.fijada) return a.fijada ? -1 : 1;
+    return (b.fecha?.millisecondsSinceEpoch ?? b.version).compareTo(a.fecha?.millisecondsSinceEpoch ?? a.version);
+  });
+  return novedades;
+}
+
+class _Novedad {
+  const _Novedad({required this.clave, required this.version, this.fecha, this.fijada = false, required this.icono, required this.color, required this.titulo, required this.detalle, this.publicacion});
+  final String clave;
+  final int version;
+  final DateTime? fecha;
+  final bool fijada;
+  final IconData icono;
+  final Color color;
+  final String titulo;
+  final String detalle;
+  final PublicacionForo? publicacion;
 }
